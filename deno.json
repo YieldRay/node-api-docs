@@ -1,0 +1,19 @@
+{
+  "nodeModulesDir": "auto",
+  "imports": {
+    "@std/fs": "jsr:@std/fs@^1.0.1",
+    "@std/path": "jsr:@std/path@^1.0.8",
+    "@deno/doc": "jsr:@deno/doc@0.209.0",
+    "@types/node": "npm:@types/node@22.14.1",
+    "markdown-it": "npm:markdown-it@14.1.0",
+    "prismjs": "npm:prismjs@1.29.0",
+    "ts-morph": "npm:ts-morph@25.0.1"
+  },
+  "tasks": {
+    "types": "deno run -A src/normalize.ts",
+    "doc": "deno run -A src/generate.ts",
+    "build": "deno task types && deno task doc",
+    "serve": "deno run -A --watch src/serve.ts"
+  },
+  "exclude": ["types", "dist", "node_modules"]
+}
