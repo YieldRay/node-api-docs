@@ -4,9 +4,10 @@ import { existsSync } from "@std/fs";
 import markdownit from "markdown-it";
 import type { MarkdownIt, StateCore, Token } from "markdown-it";
 import Prism from "./prism.ts";
+import { Raw, renderToString } from "./jsx-runtime.ts";
 
 import admonitionPlugin from "./admonition.ts";
-import codeblockCopyPlugin from "./codeblock-copy.ts";
+import codeblockCopyPlugin from "./codeblock-copy.tsx";
 
 const titleOnlyAllowedTypes = new Set([
   "inline",
@@ -33,32 +34,17 @@ const titleOnlyAllowedTypes = new Set([
   "underline_close",
 ]);
 
-function walkTitleTokens(tokens: Token[]): void {
-  for (let i = 0; i < tokens.length; i++) {
+function filterTitleTokens(tokens: Token[]): void {
+  for (let i = tokens.length - 1; i >= 0; i--) {
     const token = tokens[i];
 
-    if (titleOnlyAllowedTypes.has(token.type)) {
-      if (token.children) walkTitleTokens(token.children);
-    } else {
+    if (!titleOnlyAllowedTypes.has(token.type)) {
       tokens.splice(i, 1);
+      continue;
     }
+
+    if (token.children) filterTitleTokens(token.children);
   }
-}
-
-function titleOnlyPlugin(md: MarkdownIt) {
-  md.core.ruler.push("titleOnly", function titleOnly(state: StateCore) {
-    walkTitleTokens(state.tokens);
-
-    const paragraphEnd = state.tokens.findIndex((token: Token) =>
-      token.type === "paragraph_close"
-    );
-
-    if (paragraphEnd !== -1) state.tokens.splice(paragraphEnd);
-
-    if (state.tokens.length === 1 && state.tokens[0].type === "paragraph_open") {
-      state.tokens = [];
-    }
-  });
 }
 
 function createAnchorizePlugin(
@@ -77,7 +63,9 @@ function createAnchorizePlugin(
 
           if (nextToken && nextToken.type === "inline") {
             const content = nextToken.children
-              ?.filter((t: Token) => t.type === "text" || t.type === "code_inline")
+              ?.filter((t: Token) =>
+                t.type === "text" || t.type === "code_inline"
+              )
               .map((t: Token) => t.content)
               .join("");
 
@@ -113,26 +101,68 @@ function createRenderer(
     .use(createAnchorizePlugin(anchorizer));
 }
 
+type Anchorizer = (content: string, depthLevel: number) => string;
+
+const rendererCache = new WeakMap<Anchorizer, MarkdownIt>();
+const noopAnchorizer: Anchorizer = () => "";
+
+function getRenderer(anchorizer: Anchorizer): MarkdownIt {
+  let renderer = rendererCache.get(anchorizer);
+  if (!renderer) {
+    renderer = createRenderer(anchorizer);
+    rendererCache.set(anchorizer, renderer);
+  }
+  return renderer;
+}
+
 export function renderMarkdown(
   md: string,
   titleOnly: boolean,
   _filePath: ShortPath | undefined,
-  anchorizer: (content: string, depthLevel: number) => string,
+  anchorizer: Anchorizer,
 ): string | undefined {
-  const renderer = createRenderer(anchorizer);
-  if (titleOnly) {
-    const titleOnlyRenderer = renderer.use(titleOnlyPlugin);
-    const parsed = titleOnlyRenderer.parse(md, {});
-    if (parsed.length === 0) return undefined;
+  const renderer = getRenderer(anchorizer);
 
-    return `<div data-color-mode="dark" data-light-theme="light" data-dark-theme="dark" class="markdown-body markdown-summary">${
-      titleOnlyRenderer.renderer.render(parsed, titleOnlyRenderer.options, {})
-    }</div>`;
-  } else {
-    return `<div data-color-mode="dark" data-light-theme="light" data-dark-theme="dark" class="markdown-body">${
-      renderer.render(md)
-    }</div>`;
+  if (titleOnly) {
+    const tokens = renderer.parse(md, {});
+    filterTitleTokens(tokens);
+
+    const paragraphEnd = tokens.findIndex((token: Token) =>
+      token.type === "paragraph_close"
+    );
+    if (paragraphEnd !== -1) tokens.splice(paragraphEnd + 1);
+
+    if (
+      tokens.length === 0 ||
+      (tokens.length === 1 && tokens[0].type === "paragraph_open")
+    ) {
+      return undefined;
+    }
+
+    const html = renderer.renderer.render(tokens, renderer.options, {});
+    return renderToString(
+      <div
+        data-color-mode="dark"
+        data-light-theme="light"
+        data-dark-theme="dark"
+        class="markdown-body markdown-summary"
+      >
+        <Raw html={html} />
+      </div>,
+    );
   }
+
+  const html = renderer.render(md);
+  return renderToString(
+    <div
+      data-color-mode="dark"
+      data-light-theme="light"
+      data-dark-theme="dark"
+      class="markdown-body"
+    >
+      <Raw html={html} />
+    </div>,
+  );
 }
 
 function strip(tokens: Token[]): string {
@@ -158,7 +188,7 @@ function strip(tokens: Token[]): string {
 }
 
 export function stripMarkdown(md: string): string {
-  const renderer = createRenderer(() => "");
+  const renderer = getRenderer(noopAnchorizer);
   const tokens = renderer.parse(md, {});
   return strip(tokens);
 }
@@ -167,10 +197,10 @@ export const hrefResolver: HrefResolver = {
   resolvePath(_current, _target, defaultResolve) {
     let path = defaultResolve();
 
-    if (path.endsWith("index.html")) {
+    if (path === "index.html" || path.endsWith("/index.html")) {
       path = path.slice(0, -"index.html".length);
     } else if (path.endsWith(".html")) {
-      path = path.slice(0, -".html".length);
+      path = `${path.slice(0, -".html".length)}/`;
     }
 
     return path;

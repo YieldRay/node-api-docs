@@ -1,47 +1,66 @@
-// deno-lint-ignore-file no-explicit-any
+import type { MarkdownIt, StateBlock } from "markdown-it";
 
-export default function admonitionPlugin(md: any) {
-  md.core.ruler.push("admonition", function (state: any) {
-    const tokens = state.tokens;
-    for (let i = 0; i < tokens.length; i++) {
-      if (
-        tokens[i].type === "inline" &&
-        tokens[i].content.match(/^:::(note|info|tip|caution|warning)(\s+(.*))?/)
-      ) {
-        const match = tokens[i].content.match(
-          /^:::(note|info|tip|caution|warning)(\s+(.*))?/,
-        );
-        const type = match[1];
-        const title = match[3] || type.charAt(0).toUpperCase() + type.slice(1);
+const openRe = /^:::(note|info|tip|caution|warning)(?:[ \t]+(.*))?[ \t]*$/;
+const closeRe = /^:::[ \t]*$/;
 
-        // Render the title as inline markdown
-        const titleTokens = state.md.parseInline(title, state.env);
-        const renderedTitle = state.md.renderer.render(
-          titleTokens[0].children,
-          state.md.options,
-          state.env,
-        );
+export default function admonitionPlugin(md: MarkdownIt) {
+  md.block.ruler.before(
+    "fence",
+    "admonition",
+    (
+      state: StateBlock,
+      startLine: number,
+      endLine: number,
+      silent: boolean,
+    ) => {
+      if (state.sCount[startLine] - state.blkIndent >= 4) return false;
 
-        // Opening token
-        let token = new state.Token("html_block", "", 0);
-        token.content = '<div class="admonition ' + md.utils.escapeHtml(type) +
-          '">\n' +
-          '  <div class="title">' + renderedTitle + "</div>\n\n";
-        tokens.splice(i, 1, token);
+      const start = state.bMarks[startLine] + state.tShift[startLine];
+      const firstLine = state.src.slice(start, state.eMarks[startLine]);
+      const match = firstLine.match(openRe);
+      if (!match) return false;
+      if (silent) return true;
 
-        // Move to the end of the admonition block
-        for (let j = i + 1; j < tokens.length; j++) {
-          if (
-            tokens[j].type === "inline" && tokens[j].content.trim() === ":::"
-          ) {
-            // Closing token
-            token = new state.Token("html_block", "", 0);
-            token.content = "</div>\n";
-            tokens.splice(j, 1, token);
-            break;
-          }
+      let nextLine = startLine + 1;
+      let found = false;
+      for (; nextLine < endLine; nextLine++) {
+        const lineStart = state.bMarks[nextLine] + state.tShift[nextLine];
+        const line = state.src.slice(lineStart, state.eMarks[nextLine]);
+        if (closeRe.test(line)) {
+          found = true;
+          break;
         }
       }
-    }
-  });
+      if (!found) return false;
+
+      const type = match[1];
+      const title = match[2]?.trim() ||
+        type.charAt(0).toUpperCase() + type.slice(1);
+
+      const open = state.push("admonition_open", "div", 1);
+      open.block = true;
+      open.attrSet("class", `admonition ${type}`);
+      open.map = [startLine, nextLine + 1];
+
+      const titleOpen = state.push("admonition_title_open", "div", 1);
+      titleOpen.block = true;
+      titleOpen.attrSet("class", "title");
+
+      const inline = state.push("inline", "", 0);
+      inline.content = title;
+      inline.children = [];
+
+      const titleClose = state.push("admonition_title_close", "div", -1);
+      titleClose.block = true;
+
+      state.md.block.tokenize(state, startLine + 1, nextLine);
+
+      const close = state.push("admonition_close", "div", -1);
+      close.block = true;
+      close.map = [startLine, nextLine + 1];
+
+      state.line = nextLine + 1;
+      return true;
+    },
+  );
 }

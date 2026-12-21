@@ -5,18 +5,17 @@
  * generateHtml() instead of the Lume-fed generateHtmlAsJSON() intermediate.
  */
 import { doc, generateHtml } from "@deno/doc";
-import { expandGlob, existsSync } from "@std/fs";
-import { fromFileUrl, join } from "@std/path";
+import { expandGlob } from "@std/fs";
+import { basename, fromFileUrl, join } from "@std/path";
 import { pathToFileURL } from "node:url";
+import { decodeModuleName } from "./module-names.ts";
 import {
+  hrefResolver,
   renderMarkdown,
   stripMarkdown,
   writeFiles,
-} from "./markdown.ts";
-import { EnhancedGenerationCache } from "./cache.ts";
-import symbolRedirectMap from "../data/symbol-map.json" with { type: "json" };
-import defaultSymbolMap from "../data/default-map.json" with { type: "json" };
-import rewriteMap from "../data/rewrite-map.json" with { type: "json" };
+} from "./markdown.tsx";
+import { toDirectoryPages } from "./static-output.ts";
 
 const projectRoot = fromFileUrl(new URL("../", import.meta.url));
 const typesDir = join(projectRoot, "types", "node");
@@ -24,20 +23,19 @@ const distDir = join(projectRoot, "dist");
 const toUrl = (path: string) => pathToFileURL(path).href;
 const toGlob = (path: string) => path.replaceAll("\\", "/");
 
-const force = Deno.args.includes("--force");
-const cache = new EnhancedGenerationCache(join(projectRoot, ".gen-cache.json"));
-
-if (!force && existsSync(join(distDir, "index.html"))) {
-  if (!(await cache.shouldRegenerate(typesDir))) {
-    console.log("✅ Documentation is up to date (use --force to regenerate)");
-    Deno.exit(0);
-  }
-}
-
 console.log("Collecting type definition files...");
 const specifiers: string[] = [];
+const rewriteMap: Record<string, string> = {};
+
 for await (const file of expandGlob(`${toGlob(typesDir)}/[!_]*.d.ts`)) {
-  specifiers.push(toUrl(file.path));
+  const url = toUrl(file.path);
+  specifiers.push(url);
+
+  const stem = basename(file.path).slice(0, -".d.ts".length);
+  const moduleName = decodeModuleName(stem);
+  if (moduleName) {
+    rewriteMap[url] = moduleName.slice("node:".length);
+  }
 }
 
 console.log(`Found ${specifiers.length} type definition files`);
@@ -49,9 +47,8 @@ console.log(`Generated doc nodes for ${Object.keys(nodes).length} modules`);
 console.log("Generating HTML...");
 const files = await generateHtml(nodes, {
   packageName: "Node",
-  symbolRedirectMap,
-  defaultSymbolMap,
-  rewriteMap: moduleNames(),
+  hrefResolver,
+  rewriteMap,
   usageComposer: {
     singleMode: true,
     compose(currentResolve, usageToMd) {
@@ -68,13 +65,8 @@ const files = await generateHtml(nodes, {
   markdownStripper: stripMarkdown,
 });
 
-function moduleNames(): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [name, relative] of Object.entries(rewriteMap)) {
-    out[toUrl(join(projectRoot, relative.slice(2)))] = name;
-  }
-  return out;
-}
+const docsCss = await Deno.readTextFile(join(projectRoot, "src", "docs.css"));
+files["page.css"] = `${files["page.css"] ?? ""}\n${docsCss}`;
 
 /** deno_doc's standalone template hardcodes its own runtime name here. */
 function denoise(files: Record<string, string>): Record<string, string> {
@@ -86,4 +78,4 @@ function denoise(files: Record<string, string>): Record<string, string> {
   );
 }
 
-await writeFiles(distDir, denoise(files));
+await writeFiles(distDir, toDirectoryPages(denoise(files)));
